@@ -9,10 +9,8 @@ import os
 # --- تنظیمات ---
 TOKEN = "6459611707:AAEZn1fuHHwF_ky14gYYoL1FEWuYh0bA4GE"
 
-# آدرس وب‌سوکت کوینکس (پایدار برای سرورهای ابری)
 WS_URL = "wss://socket.coinex.com/"
 
-# لیستی از ارزهای مهم برای شکار (بعدا میتونی زیادش کنی)
 TARGET_COINS = [
     "BTCUSDT", "ETHUSDT", "DOGEUSDT", "PEPEUSDT", "SHIBUSDT", 
     "SOLUSDT", "XRPUSDT", "ADAUSDT", "BNBUSDT", "TRXUSDT",
@@ -20,127 +18,139 @@ TARGET_COINS = [
     "FTMUSDT", "ATOMUSDT", "NEARUSDT", "UNIUSDT", "FILUSDT"
 ]
 
-# حساسیت پامپ (درصد)
-# اگر قیمت بیشتر از 0.5 درصد تغییر کرد خبر بده
-PUMP_THRESHOLD = 0.5 
+# متغیر حساسیت (که قراره تغییرش بدی)
+# پیش‌فرض: 0.5 درصد
+current_threshold = 0.5 
 
-# --- بخش 1: سرور بیدار باش (Web Server) ---
+# --- بخش سرور وب (Koyeb Alive) ---
 app = Flask('')
 
 @app.route('/')
 def home():
-    return "✅ Crypto Hunter Bot is RUNNING! 24/7"
+    return f"✅ Hunter Active! Threshold: {current_threshold}%"
 
 def run_http():
-    # پورت 8000 استاندارد Koyeb است
     app.run(host='0.0.0.0', port=8000)
 
 def keep_alive():
     t = Thread(target=run_http)
     t.start()
 
-# --- بخش 2: منطق اصلی ربات ---
+# --- بخش ربات ---
 bot = telegram.Bot(token=TOKEN)
-chat_id = None # آیدی ادمین که خودکار پیدا میشه
+chat_id = None
 market_memory = {}
+last_update_id = 0 # برای اینکه پیام تکراری نخونیم
 
-# تابع پیدا کردن ادمین (تو)
-async def find_admin():
-    global chat_id
-    print("⏳ Waiting for Admin to start the bot...")
-    while chat_id is None:
-        try:
-            updates = await bot.get_updates()
-            if updates:
-                # آخرین نفری که پیام داده رو به عنوان صاحب ربات میشناسه
-                chat_id = updates[-1].message.chat_id
-                print(f"✅ Admin Found: {chat_id}")
-                try:
-                    await bot.send_message(chat_id=chat_id, text="🦅 ربات شکارچی روی سرور ابری فعال شد! \n در حال رصد بازار...")
-                except:
-                    pass
-                return
-        except Exception as e:
-            # اگر خطایی بود (مثلا نت قطع بود) 5 ثانیه صبر کن
-            pass
-        await asyncio.sleep(5)
-
-# تابع شکارچی بازار
-async def crypto_hunter():
-    print("--- Connecting to Market ---")
-    async with websockets.connect(WS_URL) as websocket:
-        # درخواست اشتراک قیمت‌ها
-        subscribe_msg = {
-            "method": "state.subscribe",
-            "params": TARGET_COINS,
-            "id": 1
-        }
-        await websocket.send(json.dumps(subscribe_msg))
-        
-        while True:
-            try:
-                msg = await websocket.recv()
-                data = json.loads(msg)
-                
-                if "params" in data:
-                    deal_data = data["params"][0]
-                    for coin, info in deal_data.items():
-                        current_price = float(info['last'])
-                        
-                        # اگر بار اوله میبینیم، فقط یادداشت کن
-                        if coin not in market_memory:
-                            market_memory[coin] = current_price
-                            continue
-                        
-                        old_price = market_memory[coin]
-                        
-                        # جلوگیری از تقسیم بر صفر (خیلی نادره ولی امنه)
-                        if old_price == 0:
-                            market_memory[coin] = current_price
-                            continue
-
-                        change_percent = ((current_price - old_price) / old_price) * 100
-                        
-                        # فیلتر پامپ یا دامپ
-                        if abs(change_percent) >= PUMP_THRESHOLD:
-                            emoji = "🚀" if change_percent > 0 else "🩸"
-                            direction = "PUMP" if change_percent > 0 else "DUMP"
-                            
-                            txt = (
-                                f"{emoji} <b>{direction} ALERT!</b>\n"
-                                f"💎 <b>#{coin.replace('USDT','')}</b>\n"
-                                f"💰 Price: {current_price}\n"
-                                f"📊 Change: {change_percent:.3f}%"
-                            )
-                            
-                            # ارسال به تلگرام
-                            if chat_id:
-                                try:
-                                    await bot.send_message(chat_id=chat_id, text=txt, parse_mode='HTML')
-                                except Exception as e:
-                                    print(f"Telegram Error: {e}")
-                            
-                            # آپدیت قیمت حافظه (مهم)
-                            market_memory[coin] = current_price
-                            
-            except Exception as e:
-                print(f"Socket Error: {e}")
-                await asyncio.sleep(5) 
-                break # بریک میکنیم که لوپ اصلی دوباره وصل بشه
-
-async def main():
-    # 1. روشن کردن سرور وب (برای Koyeb)
-    keep_alive()
+# 1. تابع شنود دستورات تلگرام (موازی با شکار)
+async def command_listener():
+    global current_threshold, chat_id, last_update_id
+    print("👂 Command Listener Started...")
     
-    # 2. پیدا کردن ادمین
-    await find_admin()
-    
-    # 3. شروع شکار (در حلقه بی‌نهایت)
     while True:
         try:
-            await crypto_hunter()
-        except:
+            # دریافت پیام‌های جدید
+            updates = await bot.get_updates(offset=last_update_id + 1, timeout=1)
+            
+            for u in updates:
+                last_update_id = u.update_id
+                
+                # اگر پیام متنی بود
+                if u.message and u.message.text:
+                    text = u.message.text
+                    sender_id = u.message.chat_id
+                    
+                    # ذخیره آیدی ادمین (اولین کسی که پیام بده)
+                    if chat_id is None:
+                        chat_id = sender_id
+                        await bot.send_message(chat_id, text=f"🦅 ربات متصل شد!\nحساسیت فعلی: {current_threshold}%\nبرای تغییر بنویس: /set عدد")
+
+                    # دستور تغییر حساسیت (مثلا: /set 2.5)
+                    if text.startswith("/set"):
+                        try:
+                            # جدا کردن عدد از متن
+                            parts = text.split()
+                            if len(parts) == 2:
+                                new_val = float(parts[1])
+                                current_threshold = new_val
+                                await bot.send_message(sender_id, text=f"✅ حساسیت آپدیت شد: <b>{new_val}%</b>", parse_mode='HTML')
+                                print(f"Threshold updated to {new_val}")
+                            else:
+                                await bot.send_message(sender_id, text="❌ فرمت غلطه. بنویس: /set 1.5")
+                        except ValueError:
+                            await bot.send_message(sender_id, text="❌ فقط عدد انگلیسی بزن.")
+                            
+        except Exception as e:
+            # خطای شبکه تلگرام (موقتی)
+            pass
+            
+        await asyncio.sleep(2) # هر 2 ثانیه چک کن
+
+# 2. تابع شکارچی
+async def crypto_hunter():
+    global current_threshold
+    print("--- Connecting to Market ---")
+    
+    # حلقه اتصال مجدد (اگر قطع شد دوباره وصل شه)
+    while True:
+        try:
+            async with websockets.connect(WS_URL) as websocket:
+                subscribe_msg = {
+                    "method": "state.subscribe",
+                    "params": TARGET_COINS,
+                    "id": 1
+                }
+                await websocket.send(json.dumps(subscribe_msg))
+                
+                while True:
+                    msg = await websocket.recv()
+                    data = json.loads(msg)
+                    
+                    if "params" in data:
+                        deal_data = data["params"][0]
+                        for coin, info in deal_data.items():
+                            current_price = float(info['last'])
+                            
+                            if coin not in market_memory:
+                                market_memory[coin] = current_price
+                                continue
+                            
+                            old_price = market_memory[coin]
+                            if old_price == 0: continue
+
+                            change_percent = ((current_price - old_price) / old_price) * 100
+                            
+                            # استفاده از متغیر حساسیتِ قابل تغییر
+                            if abs(change_percent) >= current_threshold:
+                                emoji = "🚀" if change_percent > 0 else "🩸"
+                                direction = "PUMP" if change_percent > 0 else "DUMP"
+                                
+                                txt = (
+                                    f"{emoji} <b>{direction}!</b>\n"
+                                    f"💎 <b>#{coin.replace('USDT','')}</b>\n"
+                                    f"💰 {current_price}\n"
+                                    f"📊 {change_percent:.2f}%"
+                                )
+                                
+                                if chat_id:
+                                    try:
+                                        await bot.send_message(chat_id=chat_id, text=txt, parse_mode='HTML')
+                                    except: pass
+                                
+                                market_memory[coin] = current_price
+                                
+        except Exception as e:
+            print(f"Socket Disconnected: {e}")
             await asyncio.sleep(5)
+
+# 3. اجرای همزمان
+async def main():
+    keep_alive()
+    # اجرای همزمان شکارچی و شنونده دستورات
+    await asyncio.gather(
+        command_listener(),
+        crypto_hunter()
+    )
 
 if __name__ == "__main__":
     asyncio.run(main())
