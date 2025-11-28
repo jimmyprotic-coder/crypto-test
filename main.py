@@ -30,7 +30,7 @@ def home():
     return f"✅ Hunter Active! Threshold: {current_threshold}%"
 
 def run_http():
-    app.run(host='0.0.0.0', port=8000)
+    app.run(host='0.0.0.0', port=7860)
 
 def keep_alive():
     t = Thread(target=run_http)
